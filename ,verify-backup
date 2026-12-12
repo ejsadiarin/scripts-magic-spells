@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# ,verify-backup: check that a restic snapshot can restore the homelab
+# (~/services/RESTORE.md §2.5). Read-only: it lists and checks, and never
+# prints the contents of secret files, only whether their names are in the
+# snapshot.
+#
+# Usage:
+#   ,verify-backup              # the newest snapshot in the repository
+#   ,verify-backup eb9eddf5     # a specific snapshot (short or full ID)
+#   SNAP=eb9eddf5 ,verify-backup
+#
+# Exit status: 0 when every check passes, 1 otherwise.
+
+set -uo pipefail
+
+case "${1:-}" in
+-h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+SNAP=${1:-${SNAP:-}}
+if [ -n "$SNAP" ] && ! [[ "$SNAP" =~ ^[0-9a-f]{8,64}$ ]]; then
+    echo "not a snapshot ID: $SNAP (expected 8 to 64 hex characters)" >&2
+    exit 2
+fi
+
+RESTIC_ENV="$HOME/services/restic/restic-env"
+[ -f "$RESTIC_ENV" ] || { echo "restic env not found: $RESTIC_ENV" >&2; exit 2; }
+# shellcheck source=/dev/null
+source "$RESTIC_ENV"
+
+# Same cache as ,backup-homelab, so root never writes into ~/.cache/restic.
+R() { sudo -E restic --cache-dir /root/.cache/restic "$@" </dev/null; }
+
+pass=0 fail=0
+ok() { printf '  \033[32mPASS\033[0m  %s\n' "$*"; pass=$((pass + 1)); }
+bad() { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; fail=$((fail + 1)); }
+
+sudo -v || exit 1
+
+echo "== Repository"
+locks=$(R list locks --no-lock 2>/dev/null | wc -l)
+[ "$locks" -eq 0 ] && ok "no locks left" || bad "$locks lock(s) present (stale ones: restic unlock)"
+
+if [ -z "$SNAP" ]; then
+    # The newest snapshot overall. `snapshots --latest 1` is NOT that: it
+    # gives the newest per host+paths group, and old groups come first.
+    SNAP=$(R snapshots --json 2>/dev/null | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+print(max(s, key=lambda x: x["time"])["short_id"] if s else "")')
+fi
+info=$(R snapshots "$SNAP" 2>/dev/null | sed -n '3p')
+if [ -n "$SNAP" ] && [ -n "$info" ]; then
+    ok "snapshot under test: $SNAP"
+    echo "        $info"
+else
+    bad "snapshot not found: ${SNAP:-<none>}"
+    exit 1
+fi
+
+R check 2>&1 | tail -1 | grep -q 'no errors were found' &&
+    ok "restic check: no errors" ||
+    bad "restic check reported errors (run: restic check)"
+
+echo "== Files the restore needs (in $SNAP)"
+listing=$(R ls "$SNAP" 2>/dev/null)
+for p in \
+    /home/ejs/services/traefik/data/acme.json \
+    /home/ejs/services/traefik/.env \
+    /home/ejs/services/ntfy/etc/user.db \
+    /home/ejs/services/glance/config/glance.yml \
+    /home/ejs/services/bentopdf/compose.yml \
+    /home/ejs/services/gitea/.env \
+    /home/ejs/services/immich/.env \
+    /home/ejs/services/restic/restic-env \
+    /home/ejs/personal/coregateway/.env \
+    /home/ejs/personal/coregateway/jwt_ed25519.pem \
+    /home/ejs/personal/coregateway/compose.yml \
+    /home/ejs/personal/coregateway/services/coreban/.env \
+    /home/ejs/personal/coregateway/services/corefinance/.env \
+    /home/ejs/personal/coregateway/services/coredraw/.env \
+    /home/ejs/vault/wizardry/scripts-magic-spells/,backup-homelab; do
+    grep -qxF "$p" <<<"$listing" && ok "$p" || bad "missing: $p"
+done
+
+echo "== Dumps (newest in the snapshot, by the time in the file name)"
+newest() { grep -E "^$1/$2" <<<"$listing" | sort | tail -1; }
+d=$(newest /home/ejs/services/gitea/backups 'gitea-dump-[0-9]+\.zip$')
+[ -n "$d" ] && ok "gitea:   ${d##*/}" || bad "no gitea dump"
+# Immich's own format only: <yyyymmddThhmmss>-v<version>-pg<version>.sql.gz.
+# Older dumps in that folder (other names) come from before Immich did its own.
+d=$(newest /home/ejs/services/immich/library/backups 'immich-db-backup-[0-9]{8}T[0-9]{6}-v[0-9.]+-pg[0-9.]+\.sql\.gz$')
+[ -n "$d" ] && ok "immich:  ${d##*/}" || bad "no immich dump in Immich's own format"
+d=$(grep -E '^/home/ejs/services/coregateway/backups/coredb-(manual|nightly)-[0-9]{8}T[0-9]{6}Z-pg18\.dump$' <<<"$listing" |
+    sed -E 's#.*/(coredb-[a-z]+-([0-9T]+Z)-pg18\.dump)$#\2 \1#' | sort | tail -1 | cut -d' ' -f2)
+[ -n "$d" ] && ok "coredb:  $d" || bad "no coredb pg18 dump"
+n=$(grep -cE '^/home/ejs/services/gitea/data/ssh/.*_key$' <<<"$listing")
+[ "$n" -ge 1 ] && ok "gitea SSH host keys: $n (names only)" || bad "no gitea SSH host keys"
+
+echo "== Excluded on purpose (must be absent)"
+for x in \
+    /home/ejs/services/coregateway/pgdata/ \
+    /home/ejs/services/immich/postgres/ \
+    /home/ejs/services/gitea/gitea-db/ \
+    /home/ejs/services/gitea/data/git/ \
+    /home/ejs/services/gitea/data/gitea/; do
+    n=$(grep -cF "$x" <<<"$listing")
+    [ "$n" -eq 0 ] && ok "absent: $x" || bad "$n entries under $x"
+done
+n=$(grep -cE '^/home/ejs/personal/coregateway/(.*/)?(node_modules|dist)(/|$)' <<<"$listing")
+[ "$n" -eq 0 ] && ok "absent: coregateway node_modules/ and dist/" || bad "$n node_modules/dist entries in coregateway"
+
+echo "== Size"
+n=$(grep -c '^/home/ejs/services/immich/library/' <<<"$listing")
+[ "$n" -gt 100000 ] && ok "immich library entries: $n" || bad "immich library has only $n entries"
+
+echo
+if [ "$fail" -eq 0 ]; then
+    printf '\033[32mALL %d CHECKS PASSED\033[0m: snapshot %s is ready for a restore.\n' "$pass" "$SNAP"
+    exit 0
+fi
+printf '\033[31m%d FAILED\033[0m, %d passed (snapshot %s).\n' "$fail" "$pass" "$SNAP"
+exit 1
