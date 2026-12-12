@@ -144,11 +144,13 @@ perform_backup() {
     # coregateway - never copy the live Postgres cluster as files; the gateway's
     # pg_dump files in backups/ are the database backup.
     EXCLUDES+=("--exclude" "$COREGATEWAY_DATA/pgdata")
-    # coregateway source - dependencies and test output are rebuilt on restore
-    EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/node_modules")
-    EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/web/node_modules")
-    EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/web/test-results")
-    EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/web/playwright-report")
+    # coregateway source - dependencies, build output and test output are
+    # rebuilt on restore. `**` matches at any depth, including none. Scoped to
+    # the source tree only: a global "dist"/"build" pattern could skip an
+    # Immich album folder of that name.
+    for junk in node_modules dist build coverage test-results playwright-report .playwright-mcp; do
+        EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/**/$junk")
+    done
 
     # Immich - exclude raw postgres (rely on auto-backups/dumps)
     EXCLUDES+=("--exclude" "$IMMICH/postgres")
