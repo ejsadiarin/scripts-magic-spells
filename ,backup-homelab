@@ -21,6 +21,9 @@ UPTIME_KUMA="$SERVICES_DIR/uptime_kuma"
 GLANCE="$SERVICES_DIR/glance"
 BESZEL="$SERVICES_DIR/beszel"
 CONSUMET="$SERVICES_DIR/consumet"
+BENTOPDF="$SERVICES_DIR/bentopdf"
+COREGATEWAY_DATA="$SERVICES_DIR/coregateway"   # gateway pg_dump files (backups/), neon-final/
+COREGATEWAY_SRC="$HOME/personal/coregateway"   # source tree + .env files + jwt key
 DLSU="$HOME/dlsu"
 RESTIC_CONFIG="$SERVICES_DIR/restic"
 VAULT="$HOME/vault"
@@ -41,6 +44,9 @@ TARGETS=(
     # "$CONSUMET"
     "$DLSU"
     "$PASS"
+    "$BENTOPDF"
+    "$COREGATEWAY_DATA"
+    "$COREGATEWAY_SRC"
 )
 
 # --- Functions ---
@@ -128,9 +134,21 @@ perform_backup() {
     # build excludes
     EXCLUDES=()
 
-    # Gitea - exclude data and raw db (rely on dump)
-    EXCLUDES+=("--exclude" "$GITEA/data")
+    # Gitea - exclude repos, app data and raw db (rely on dump). data/ssh (the
+    # server's SSH host keys for port 2221) is kept, so clients don't see a
+    # changed host key after a restore.
+    EXCLUDES+=("--exclude" "$GITEA/data/git")
+    EXCLUDES+=("--exclude" "$GITEA/data/gitea")
     EXCLUDES+=("--exclude" "$GITEA/gitea-db")
+
+    # coregateway - never copy the live Postgres cluster as files; the gateway's
+    # pg_dump files in backups/ are the database backup.
+    EXCLUDES+=("--exclude" "$COREGATEWAY_DATA/pgdata")
+    # coregateway source - dependencies and test output are rebuilt on restore
+    EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/node_modules")
+    EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/web/node_modules")
+    EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/web/test-results")
+    EXCLUDES+=("--exclude" "$COREGATEWAY_SRC/web/playwright-report")
 
     # Immich - exclude raw postgres (rely on auto-backups/dumps)
     EXCLUDES+=("--exclude" "$IMMICH/postgres")
