@@ -135,12 +135,16 @@ perform_backup() {
     # Immich - exclude raw postgres (rely on auto-backups/dumps)
     EXCLUDES+=("--exclude" "$IMMICH/postgres")
 
-    # sudo -E preserves the sourced environment variables (RESTIC_PASSWORD, etc.)
-    if sudo -E restic backup $DRY_RUN_FLAG "${TARGETS[@]}" "${EXCLUDES[@]}"; then
+    # sudo -E preserves the sourced environment variables (RESTIC_PASSWORD, etc.),
+    # but it also keeps HOME=/home/ejs, so root would write root-owned files into
+    # ~/.cache/restic and break non-root restic runs. Give root its own cache.
+    local RESTIC=(sudo -E restic --cache-dir /root/.cache/restic)
+
+    if "${RESTIC[@]}" backup $DRY_RUN_FLAG "${TARGETS[@]}" "${EXCLUDES[@]}"; then
         echo "[SUCCESS] Restic backup successful."
         if [[ -z "$DRY_RUN_FLAG" ]]; then
             echo "--- Checking Integrity ---"
-            sudo -E restic check
+            "${RESTIC[@]}" check
         fi
     else
         echo "[FAILED] Restic backup failed."
