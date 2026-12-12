@@ -160,11 +160,16 @@ perform_backup() {
     # ~/.cache/restic and break non-root restic runs. Give root its own cache.
     local RESTIC=(sudo -E restic --cache-dir /root/.cache/restic)
 
-    if "${RESTIC[@]}" backup $DRY_RUN_FLAG "${TARGETS[@]}" "${EXCLUDES[@]}"; then
+    # --retry-lock: wait for another restic run's lock instead of failing at once.
+    if "${RESTIC[@]}" backup --retry-lock 10m $DRY_RUN_FLAG "${TARGETS[@]}" "${EXCLUDES[@]}"; then
         echo "[SUCCESS] Restic backup successful."
         if [[ -z "$DRY_RUN_FLAG" ]]; then
             echo "--- Checking Integrity ---"
-            "${RESTIC[@]}" check
+            # Return 2, not 1: the snapshot is saved even if the check fails.
+            if ! "${RESTIC[@]}" check --retry-lock 10m; then
+                echo "[WARN] Snapshot saved, but the integrity check failed."
+                return 2
+            fi
         fi
     else
         echo "[FAILED] Restic backup failed."
@@ -182,14 +187,24 @@ if [[ "$1" == "--dry-run" ]]; then
 
 else
     if prepare_backups; then
-        if perform_backup; then
+        rc=0
+        perform_backup || rc=$?
+        case $rc in
+        0)
             echo "Successfully finished backing up!"
             notify "🟢 [SUCCESS] Homelab Backup" "Finished updating offsite backups (snapshots)"
-        else
+            ;;
+        2)
+            echo "Backup saved, but the integrity check failed."
+            notify "🟠 [CHECK FAILED] Homelab Backup" "Snapshot saved, but restic check failed. Run restic check by hand."
+            exit 2
+            ;;
+        *)
             echo "Failed backup phase."
             notify "🔴 [FAILED] Homelab Backup" "Restic backup failed."
             exit 1
-        fi
+            ;;
+        esac
     else
         echo "Failed prepare phase."
         notify "🔴 [FAILED] Homelab Backup" "Preparation (DB dumps) failed."
